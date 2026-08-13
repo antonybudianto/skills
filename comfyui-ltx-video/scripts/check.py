@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Check the status of a queued LTX-2.3 Director job and download the video if
-it's done. Does a SINGLE lookup against ComfyUI's history API — no polling
-loop. Call this again later if the job is still running.
+Check the status of a queued LTX-2.5 job and download the video if it's done.
+Does a SINGLE lookup against ComfyUI's history API — no polling loop. Call
+this again later if the job is still running.
 
 Usage:
     python check.py <prompt_id> [--outdir DIR]
@@ -24,7 +24,8 @@ import urllib.parse
 import urllib.error
 
 COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
-SAVE_NODE = "37"  # SaveVideo -> where the output filename comes back
+SAVE_NODE = "75"  # SaveVideo -> where the output filename comes back
+                  # (same id in both workflow_t2v.json and workflow_i2v.json)
 
 # --- non-localhost warning (shared concern with generate.py) ---
 _parsed = urllib.parse.urlparse(COMFYUI_URL)

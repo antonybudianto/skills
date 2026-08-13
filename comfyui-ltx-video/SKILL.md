@@ -1,7 +1,7 @@
 ---
 name: comfyui-ltx-video
-description: Generate AI video with synced audio via a local ComfyUI LTX-2.3 Director workflow.
-version: 0.1.0
+description: Generate AI video with synced audio via local ComfyUI LTX-2.5 text-to-video and image-to-video workflows.
+version: 0.2.0
 author: Hermes
 metadata:
   hermes:
@@ -11,36 +11,51 @@ metadata:
         default: http://127.0.0.1:8188
 ---
 
-# ComfyUI LTX-2.3 Director (video)
+# ComfyUI LTX-2.5 (video + audio)
 
-Generate a short video clip with synced audio from a single text prompt by
-running a pre-built ComfyUI workflow (LTX-2.3 22B distilled, two-stage
-Director + latent-upscale pipeline) through ComfyUI's HTTP API.
+Generate a short video clip with synced audio by running a pre-built ComfyUI
+LTX-2.5 workflow (distilled GGUF, two-stage sample + latent-upscale pipeline)
+through ComfyUI's HTTP API.
 
-Stdlib-only Python script — no pip dependencies required.
+Two workflows ship with this skill, selected automatically:
+
+| Mode | Workflow file | Input |
+|------|---------------|-------|
+| `t2v` — text to video | `scripts/workflow_t2v.json` | prompt only |
+| `i2v` — image to video | `scripts/workflow_i2v.json` | prompt + **one** image (the first frame) |
+
+Passing `--image` picks `i2v`; omitting it picks `t2v`. The i2v workflow takes
+exactly one image — there is no second/reference image slot.
+
+Stdlib-only Python scripts — no pip dependencies required.
 
 ## When to Use
 
 - The user asks to "generate", "make", or "render" a video/clip locally.
-- The user references ComfyUI, LTX, LTX Director, or a local video model.
+- The user references ComfyUI, LTX, LTX-2.5, or a local video model.
+- The user wants to animate a still image into a clip (`--image`).
 
-Do NOT use for image-only generation (see `comfyui-zimage`) or editing/retaking
-existing footage.
+Do NOT use for image-only generation (see `comfyui-zimage`) or image editing
+(see `comfyui-qwen-image-edit`).
 
 ## Prerequisites
 
 - ComfyUI must be running and reachable at `COMFYUI_URL`
   (default `http://127.0.0.1:8188`). If Hermes runs in WSL2 and ComfyUI is
   on the Windows host, set `COMFYUI_URL` to the host IP, not `localhost`.
-- The LTX Director custom node pack and all models named in `workflow.json`
-  must be installed (`gemma_3_12B_it_fp4_mixed.safetensors`,
-  `ltx-2.3_text_projection_bf16.safetensors`,
-  `ltx-2.3-22b-distilled-1.1-Q3_K_M.gguf`,
-  `ltx-2.3-spatial-upscaler-x2-1.1.safetensors`,
-  `LTX23_video_vae_bf16.safetensors`, `LTX23_audio_vae_bf16.safetensors`,
-  `taeltx2_3.safetensors`). If a model is missing, the script reports the
-  node id and message ComfyUI's `/prompt` validation returns.
-- This is a heavy two-stage 22B video+audio pipeline — a run can take several
+- The LTXV custom node pack, ComfyUI-GGUF (`UnetLoaderGGUF`), and the helper
+  nodes used by these graphs (`ResolutionSelector`, `ComfyMathExpression`,
+  `ComfySwitchNode`, `ResizeImageMaskNode`) must be installed.
+- Models named in the workflows:
+  `LTX-2.5-Distilled-Q3_K_M.gguf`,
+  `gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors`,
+  `ltx-2.5-video-vae-bf16.safetensors`,
+  `ltx-2.5-audio-vae-bf16.safetensors`,
+  `ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors`, and
+  `gemma4_e2b_it_bf16.safetensors` (only used by `--enhance-prompt`).
+  If a model is missing, the script reports the node id and message that
+  ComfyUI's `/prompt` validation returns.
+- This is a heavy two-stage video+audio pipeline — a run can take several
   minutes even on capable GPUs. `generate.py` only queues the job (it does
   not wait); use `check.py` afterward to see if it's done.
 
@@ -54,21 +69,32 @@ Two scripts, split so an LLM caller never blocks on a long render:
    "still running" or downloads the finished video.
 
 ```bash
-python '<path-to>\\skills\\comfyui-ltx-video\\scripts\\generate.py' "a cat closes its eyes and opens them again with shiny blue eyes, then yawns"
-# -> queued: <prompt_id> (seed ...)
+# text to video
+python '<path-to>\skills\comfyui-ltx-video\scripts\generate.py' "a cat closes its eyes and opens them again, then yawns"
+# -> queued: <prompt_id> (mode t2v, seed ..., 5s @ 24fps, 16:9 0.5MP)
 
-python '<path-to>\\skills\\comfyui-ltx-video\\scripts\\check.py' <prompt_id>
+# image to video
+python '<path-to>\skills\comfyui-ltx-video\scripts\generate.py' "the camera slowly pushes in as she smiles" --image /path/to/first_frame.jpg
+# -> queued: <prompt_id> (mode i2v, seed ..., 5s @ 24fps, 16:9 0.5MP, image first_frame.jpg)
+
+python '<path-to>\skills\comfyui-ltx-video\scripts\check.py' <prompt_id>
 # -> status: still running (not yet in history)   [exit 1]
 # -> <path to saved .mp4>                          [exit 0]
 ```
 
 ## Quick Reference
 
-`generate.py`
+`generate.py` — positional `prompt`, plus:
 
 | Flag | Default | Purpose |
 |------|---------|---------|
+| `--image PATH` | none | First frame; switches to the i2v workflow. One image only |
+| `--duration N` | `5` | Clip length in **seconds** |
+| `--fps N` | `24` | Frame rate |
+| `--aspect-ratio R` | `16:9` | One of `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `9:16`, `16:9`, `21:9` |
+| `--megapixels F` | `0.5` | Output resolution, `0.1`–`16.0` (see table below) |
 | `--seed N` | random | Fixed seed for reproducibility |
+| `--enhance-prompt` | off | Rewrite the prompt with the Gemma enhancer first |
 
 `check.py`
 
@@ -79,55 +105,107 @@ python '<path-to>\\skills\\comfyui-ltx-video\\scripts\\check.py' <prompt_id>
 Exit codes for `check.py`: `0` done (path on stdout), `1` still running,
 `2` render failed.
 
-Key node IDs in `workflow.json`:
-- `131` — LTXDirector (prompt lives in `timeline_data.global_prompt`)
-- `30` — RandomNoise (`noise_seed`)
-- `37` — SaveVideo (output)
+### Resolution (`--megapixels`)
+
+Resolution is not set directly — `ResolutionSelector` derives width × height
+from the aspect ratio and the megapixel target, rounded to a multiple of 32
+(baked into both workflows). At 16:9:
+
+| `--megapixels` | Output |
+|-----------|--------|
+| 0.2 | 608 × 352 |
+| 0.3 | 736 × 416 |
+| 0.4 | 864 × 480 |
+| **0.5 (default)** | **960 × 544** |
+| 0.6 | 1056 × 608 |
+| 0.7 | 1152 × 640 |
+| 0.8 | 1216 × 672 |
+| 0.9 | 1280 × 736 |
+| 0.98 | 1344 × 768 |
+| 1.0 | 1376 × 768 |
+| 1.2 | 1504 × 832 |
+| 1.5 | 1664 × 928 |
+| 1.8 | 1824 × 1024 |
+| 2.0 | 1920 × 1088 |
+
+Higher megapixels cost VRAM and time roughly linearly in pixel count. Stay at
+0.5 unless the user asks for more.
 
 ## Procedure
 
-1. Take the user's video description as the prompt (`global_prompt`).
+1. Take the user's video description as the prompt. Map any duration,
+   frame-rate, aspect-ratio, or resolution request onto the flags above; leave
+   the rest at defaults.
 2. Queue the job:
 
    ```bash
-   python '<path-to>\\skills\\comfyui-ltx-video\\scripts\\generate.py' "your prompt here"
+   python '<path-to>\skills\comfyui-ltx-video\scripts\generate.py' "your prompt here" --duration 5
    ```
 
-3. Capture the `prompt_id` from the printed `queued: <prompt_id> (seed ...)`
-   line. **Do not poll immediately in a loop.** Only call `check.py` when the
-   user asks for the result, or after enough time has plausibly passed for
-   the render to finish.
-4. Run `check.py <prompt_id>`. If it exits 1 ("still running"), report that
-   to the user rather than retrying repeatedly. If it exits 0, it printed the
+3. Capture the `prompt_id` from the printed `queued: <prompt_id> (...)` line.
+   **Do not poll immediately in a loop.** Only call `check.py` when the user
+   asks for the result, or after enough time has plausibly passed for the
+   render to finish.
+4. Run `check.py <prompt_id>`. If it exits 1 ("still running"), report that to
+   the user rather than retrying repeatedly. If it exits 0, it printed the
    saved video path — audio is already muxed in, no separate audio step.
    Send the file to the user.
 
-## Retrieving the Output Video
+## Workflow Details
 
-Always use `check.py` for retrieval — never rely on `generate.py`'s stdout,
-since the render usually isn't done by the time it returns (it doesn't even
-wait). `check.py` downloads via the `/view/` endpoint (NOT `/output/`,
-which often 404s).
+Same knobs, different node ids per graph (the two graphs came from different
+subgraph exports):
+
+| Knob | Class | t2v node | i2v node |
+|------|-------|----------|----------|
+| Prompt | `PrimitiveStringMultiline` (`inputs.value`) | `405:376` | `398:376` |
+| Duration (seconds) | `PrimitiveInt` | `405:362` | `398:362` |
+| Frame rate | `PrimitiveInt` | `405:361` | `398:361` |
+| Resolution | `ResolutionSelector` (`aspect_ratio`, `megapixels`) | `409` | `403` |
+| Seed | `RandomNoise` (`noise_seed`, stage 1) | `405:339` | `398:339` |
+| Prompt enhancer toggle | `PrimitiveBoolean` | `405:383` | `398:383` |
+| First frame | `LoadImage` | — | `395` |
+| Output | `SaveVideo` | `75` | `75` |
+
+- Frame count is computed inside the graph as `duration * fps + 1`
+  (`ComfyMathExpression`, node `405:378` / `398:378`) — that's why duration is
+  expressed in seconds, not frames.
+- Both graphs sample twice: a first pass, then `LTXVLatentUpsampler` (x2
+  spatial) plus a short refinement pass at fixed seed 42. `--seed` only sets
+  the first-pass seed, which is what actually varies the result.
+- Video and audio latents run through the pipeline together
+  (`LTXVConcatAVLatent` / `LTXVSeparateAVLatent`) and are combined by
+  `CreateVideo` into one file — audio is already in the `.mp4`.
+- The negative prompt is baked in (`pc game, console game, video game,
+  cartoon, childish, ugly`) and is not exposed as a flag.
 
 ## Pitfalls
 
-- Only `global_prompt` is configurable right now. Everything else (clip
-  length, resolution, per-segment prompts, motion/audio guide segments,
-  retake mode) stays at the values baked into `workflow.json` — don't add
-  flags for those without being asked.
-- The prompt is NOT a plain node field. It lives inside node `131`
-  (`LTXDirector`), nested as the `global_prompt` key of the JSON-encoded
-  `timeline_data` string. The script decodes that JSON, sets `global_prompt`,
-  and re-encodes it — do not look for a `CLIPTextEncode` node, there isn't
-  one for the main prompt.
-- Output comes from node `37` (`SaveVideo`), fed by `CreateVideo` (node `2`),
-  which already combines the decoded frames with the decoded audio — one
-  output file.
-- Default clip length baked into the template is 120 frames @ 24 fps (5s).
-- If ComfyUI is on Windows host and Hermes runs in WSL2, `localhost` won't
+- **Duration is in seconds, not frames.** `--duration 5 --fps 24` renders 121
+  frames.
+- The prompt is a `PrimitiveStringMultiline` node's `value`, not a
+  `CLIPTextEncode` `text` field — the text encoder is fed through a switch
+  node. Set the primitive, not the encoder.
+- `--enhance-prompt` routes the prompt through `TextGenerateLTX2Prompt`
+  (Gemma) before encoding. It needs `gemma4_e2b_it_bf16.safetensors` loaded as
+  an extra CLIP, costs extra time and VRAM, and means the rendered video no
+  longer follows the user's wording literally. Off by default; the i2v graph
+  feeds the input image into the enhancer too, so it can describe what's
+  actually in frame.
+- i2v takes exactly **one** image. It's resized (longer side 1536) and
+  preprocessed before conditioning, so an image whose aspect ratio doesn't
+  match `--aspect-ratio` will not match the output frame.
+- The i2v graph has a `Switch to Text to Video?` boolean (node `398:363`) that
+  bypasses the image conditioning. Leave it `false` — to do text-to-video, use
+  the t2v workflow instead by dropping `--image`.
+- If ComfyUI is on a Windows host and Hermes runs in WSL2, `localhost` won't
   reach it — set `COMFYUI_URL` to the Windows host IP.
 - **The `/output/` download path returns 404.** Always use `/view/` with
   `?filename=&subfolder=&type=` query parameters to download generated files.
+  `check.py` already does this — never rely on `generate.py`'s stdout for the
+  file, since it doesn't wait for the render.
 - **Do not retry or spin up a new generation while one is processing.** The
   queue handles one prompt at a time — wait for the existing run to complete
   before submitting another.
+- For i2v the image is uploaded to ComfyUI's `input/` directory first; if the
+  filename already exists there, ComfyUI may overwrite it.
