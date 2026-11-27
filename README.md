@@ -9,7 +9,7 @@ This is my personal AI Agent skills that I used for Hermes Agent.
 npx skills add antonybudianto/skills
 
 # select skills
-npx skills add antonybudianto/skills --skill comfyui-ltx-video --skill comfyui-qwen-image-edit --skill comfyui-zimage
+npx skills add antonybudianto/skills --skill comfyui-ltx-video --skill comfyui-qwen-image-edit --skill comfyui-qwen-image-21 --skill comfyui-zimage
 ```
 
 ## License
